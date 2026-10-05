@@ -27,6 +27,7 @@ Numerical Method:
 
 import os
 from pathlib import Path
+from basix import geometry
 import numpy as np
 import ufl
 from basix.ufl import element, mixed_element
@@ -43,6 +44,8 @@ import dolfinx.io
 import pyvista as pv
 import pyvistaqt as pvqt
 import shutil
+from dolfinx import fem
+
    
 
 def cahn_hilliard(
@@ -71,9 +74,14 @@ def cahn_hilliard(
     """
 
     msh = create_unit_square(MPI.COMM_WORLD, nb_of_spatial_steps, nb_of_spatial_steps, CellType.triangle)
+    msh2 =  create_unit_square(MPI.COMM_WORLD, nb_of_spatial_steps*2, nb_of_spatial_steps, CellType.triangle)
     P1 = element("Lagrange", msh.basix_cell(), 1, dtype=default_real_type)
+    P10 = element("Lagrange", msh2.basix_cell(), 1, dtype=default_real_type)
     ME = functionspace(msh, mixed_element([P1, P1]))
     V = functionspace(msh,P1)
+
+    dx = ufl.Measure("dx", domain=msh)
+    dx2 = ufl.Measure("dx", domain=msh2)
 
 
 
@@ -127,7 +135,7 @@ def cahn_hilliard(
     initial.sub(0).interpolate(random_noise)
     initial.x.scatter_forward()
        
-    compiled_energy = form((0.5*ufl.inner(ufl.grad(initial), ufl.grad(initial))+(0.25/eps)*(1-initial**2)**2)*ufl.dx)
+    compiled_energy = form((0.5*ufl.inner(ufl.grad(initial), ufl.grad(initial))+(0.25/eps)*(1-initial**2)**2)*dx)
     energy = assemble_scalar(compiled_energy)
     print("Initial energy =" + str(energy))
 
@@ -154,54 +162,19 @@ def cahn_hilliard(
     if type_of_linearisation == "newton":
         L = 3 * u_previous_iteration**2
     elif type_of_linearisation == "L":
-        L = dolfinx.fem.Constant(msh, dolfinx.default_scalar_type(3.0))
+        L = dolfinx.fem.Constant(msh, dolfinx.default_scalar_type(5.0))
 
     #4. Weak forms of linearized time discrete problem of CH
     u_trial, mu_trial = ufl.TrialFunctions(ME)
     phi, v = ufl.TestFunctions(ME)
     F1 = (
-        ufl.inner(3*u_trial, phi)*ufl.dx
-        + 2*dt *ufl.inner(ufl.grad(mu_trial), ufl.grad(phi))*ufl.dx
-        - ufl.inner(4*u_previous_time, phi)*ufl.dx
-        + ufl.inner(u_previous_previous_time, phi)*ufl.dx
+        ufl.inner(3*u_trial, phi)*dx
+        + 2*dt *ufl.inner(ufl.grad(mu_trial), ufl.grad(phi))*dx
+        - ufl.inner(4*u_previous_time, phi)*dx
+        + ufl.inner(u_previous_previous_time, phi)*dx
     )
 
-    u_bound = 1.0
 
-    u_bound = 1.0
-
-    # 1. Truncatie voor de L-schema iteratie variabele (u^{n,i-1})
-    u_prev_iter_trunc = ufl.conditional(
-        ufl.gt(u_previous_iteration, u_bound),
-        0,
-        ufl.conditional(
-            ufl.lt(u_previous_iteration, -u_bound),
-            0,
-            u_previous_iteration
-        )
-    )
-
-    # 2. Truncatie voor u^{n-1} (previous_time)
-    u_prev_time_trunc = ufl.conditional(
-        ufl.gt(u_previous_time, u_bound),
-        0,
-        ufl.conditional(
-            ufl.lt(u_previous_time, -u_bound),
-            0,
-            u_previous_time
-        )
-    )
-
-    # 3. Truncatie voor u^{n-2} (previous_previous_time)
-    u_prev_prev_time_trunc = ufl.conditional(
-        ufl.gt(u_previous_previous_time, u_bound),
-        0,
-        ufl.conditional(
-            ufl.lt(u_previous_previous_time, -u_bound),
-            0,
-            u_previous_previous_time
-        )
-    )
 
     """
     F2 = (
@@ -215,13 +188,13 @@ def cahn_hilliard(
     )
     """
     F2 = (
-            eps*ufl.inner(mu_trial, v)*ufl.dx
-            -eps * ufl.inner(ufl.grad(u_trial), ufl.grad(v))*ufl.dx
-            - ( ufl.inner(L*u_trial, v))*ufl.dx  
-            - ufl.inner(u_previous_iteration**3, v)*ufl.dx
-            + ( ufl.inner(L*u_previous_iteration, v))*ufl.dx  
-            + ufl.inner(2*u_previous_time, v)*ufl.dx
-            - ufl.inner(u_previous_previous_time, v)*ufl.dx
+            eps*ufl.inner(mu_trial, v)*dx
+            -eps * ufl.inner(ufl.grad(u_trial), ufl.grad(v))*dx
+            - ( ufl.inner(L*u_trial, v))*dx  
+            - ufl.inner(u_previous_iteration**3, v)*dx
+            + ( ufl.inner(L*u_previous_iteration, v))*dx  
+            + ufl.inner(2*u_previous_time, v)*dx
+            - ufl.inner(u_previous_previous_time, v)*dx
         )
 
     F = F1+F2
@@ -231,18 +204,18 @@ def cahn_hilliard(
 
 
     G1 = (
-            ufl.inner(u_trial, phi)*ufl.dx 
-            + dt *ufl.inner(ufl.grad(mu_trial), ufl.grad(phi))*ufl.dx 
-            - ufl.inner(u_previous_time, phi)*ufl.dx
+            ufl.inner(u_trial, phi)*dx 
+            + dt *ufl.inner(ufl.grad(mu_trial), ufl.grad(phi))*dx 
+            - ufl.inner(u_previous_time, phi)*dx
         )
     
     G2 = (
-            -eps * ufl.inner(ufl.grad(u_trial), ufl.grad(v))*ufl.dx 
-            + eps*ufl.inner(mu_trial, v)*ufl.dx
-            - ( ufl.inner(L*u_trial, v))*ufl.dx 
-            - ufl.inner(u_previous_iteration**3, v)*ufl.dx 
-            + ( ufl.inner(L*u_previous_iteration, v))*ufl.dx 
-            + ufl.inner(u_previous_time, v)*ufl.dx
+            -eps * ufl.inner(ufl.grad(u_trial), ufl.grad(v))*dx 
+            + eps*ufl.inner(mu_trial, v)*dx
+            - ( ufl.inner(L*u_trial, v))*dx 
+            - ufl.inner(u_previous_iteration**3, v)*dx 
+            + ( ufl.inner(L*u_previous_iteration, v))*dx 
+            + ufl.inner(u_previous_time, v)*dx
         )
     
     G = G1+G2
@@ -306,6 +279,8 @@ def cahn_hilliard(
     5. Defining weak problem for computing H-1 norm
     =================================================================
     """
+
+
     petsc_options1 = {
             "ksp_type": "preonly",
             "pc_type": "lu",
@@ -316,8 +291,8 @@ def cahn_hilliard(
     u1 = ufl.TrialFunction(V)
     v1 = ufl.TestFunction(V)
 
-    lhs2 = ufl.inner(ufl.grad(u1), ufl.grad(v1)) * ufl.dx
-    rhs2 = ufl.inner(u - u_previous_time- assemble_scalar(form((u - u_previous_time) * ufl.dx)), v1) * ufl.dx
+    lhs2 = ufl.inner(ufl.grad(u1), ufl.grad(v1)) * dx
+    rhs2 = ufl.inner(u - u_previous_time, v1)* dx
 
     problem2 = LinearProblem(
         lhs2, 
@@ -332,9 +307,10 @@ def cahn_hilliard(
     solution_q = Function(V)
     u3 = ufl.TrialFunction(V)
     v3 = ufl.TestFunction(V)
+    
 
-    lhs3 = ufl.inner(ufl.grad(u3), ufl.grad(v3)) * ufl.dx
-    rhs3 = ufl.inner(u - 2*u_previous_time+u_previous_previous_time- assemble_scalar(form((2*u_previous_time+u_previous_previous_time) * ufl.dx)), v3) * ufl.dx
+    lhs3 = ufl.inner(ufl.grad(u3), ufl.grad(v3)) * dx
+    rhs3 = ufl.inner(u - 2*u_previous_time+u_previous_previous_time, v3) * dx
 
     problem3 = LinearProblem(
         lhs3, 
@@ -431,20 +407,20 @@ def cahn_hilliard(
                     solution.x.scatter_forward()
 
             
-            print(solution.x.array[:])
-            compiled_mass = form(u*ufl.dx)
+            print(solution.sub(0).collapse().x.array[:])
+            compiled_mass = form(u*dx)
             mass = assemble_scalar(compiled_mass)
             print("mass" + str(mass))
             
 
-            compiled_error = form(ufl.inner(u - u_previous_iteration, u - u_previous_iteration) * ufl.dx 
-                            + ufl.inner(ufl.grad(u-u_previous_iteration), ufl.grad(u-u_previous_iteration))*ufl.dx)
+            compiled_error = form(ufl.inner(u - u_previous_iteration, u - u_previous_iteration) * dx 
+                            + ufl.inner(ufl.grad(u-u_previous_iteration), ufl.grad(u-u_previous_iteration))*dx)
             #compiled_error = form(ufl.inner(u - u_previous_iteration, u - u_previous_iteration) * ufl.dx)
             error = np.sqrt(assemble_scalar(compiled_error))
             errors.append(error)
             print(error)
 
-            compiled_energy = form((0.5*ufl.inner(ufl.grad(u), ufl.grad(u))+(0.25/eps)*(1-u**2)**2)*ufl.dx)
+            compiled_energy = form((0.5*ufl.inner(ufl.grad(u), ufl.grad(u))+(0.25/eps)*(1-u**2)**2)*dx)
             energy = assemble_scalar(compiled_energy)
             energies.append(energy)
             print(energy)
@@ -456,10 +432,10 @@ def cahn_hilliard(
             #print(solution_q.x.array[:])
 
             modified_energy_expr = (
-                (0.5 * ufl.inner(ufl.grad(u), ufl.grad(u)) + (0.25 / eps) * (1 - u**2)**2) * ufl.dx
-                + (1/ 2*eps) * ufl.inner(u - 2*u_previous_time+u_previous_previous_time, u - 2*u_previous_time+u_previous_previous_time) * ufl.dx
-                + (1/(2*dt))*ufl.inner(ufl.grad(solution_p), ufl.grad(solution_p))*ufl.dx
-                + (1/(4*dt))*ufl.inner(ufl.grad(solution_q), ufl.grad(solution_q))*ufl.dx
+                (0.5 * ufl.inner(ufl.grad(u), ufl.grad(u)) + (0.25 / eps) * (1 - u**2)**2) *dx
+                + (1/ (2*eps)) * ufl.inner(u - 2*u_previous_time+u_previous_previous_time, u - 2*u_previous_time+u_previous_previous_time) * dx
+                + (1/(2*dt))*ufl.inner(ufl.grad(solution_p), ufl.grad(solution_p))*dx
+                + (1/(4*dt))*ufl.inner(ufl.grad(solution_q), ufl.grad(solution_q))*dx
             )
             modified_energy = assemble_scalar(form(modified_energy_expr))
             modified_energies.append(modified_energy)
