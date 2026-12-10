@@ -50,7 +50,10 @@ def cahn_hilliard(
     nb_of_spatial_steps =50, 
     nb_of_time_steps = 100, 
     final_time = 1, 
-    eps = 10**(-4)):
+    eps = 10**(-4),
+    ic = "random", 
+    error_threshold = 10**(-8)
+    ):
 
 
     """
@@ -88,7 +91,7 @@ def cahn_hilliard(
     def random_noise(x):
     # Generereer ruis tussen -0.05 en +0.05 voor elk punt x
         rng = np.random.default_rng(42)
-        return rng.uniform(-1, 1, x.shape[1])
+        return rng.uniform(-0.05, 0.05, x.shape[1])
 
     def initial_square(x):
         # Bepaal afstand tot de randen van het vierkant
@@ -123,8 +126,13 @@ def cahn_hilliard(
         # 3. Bereken één enkele, hele strakke tanh overgang
         return np.tanh(effective_dist / (np.sqrt(2) * np.sqrt(eps)))
     
+    if ic == "random":
+        initial.sub(0).interpolate(random_noise)
+    elif ic == "two_droplets":
+        initial.sub(0).interpolate(initial_two_droplets)
+    elif ic == "square":
+        initial.sub(0).interpolate(initial_square)
 
-    initial.sub(0).interpolate(random_noise)
     initial.x.scatter_forward()
        
     compiled_energy = form((0.5*ufl.inner(ufl.grad(initial), ufl.grad(initial))+(0.25/eps)*(1-initial**2)**2)*ufl.dx)
@@ -142,17 +150,33 @@ def cahn_hilliard(
     solution = Function(ME)  # current solution
     solution_previous_time = Function(ME)
     solution_previous_iteration = Function(ME)
-
+    
     #2. Splitting FEM-functions into components
     u, mu = ufl.split(solution)
     u_previous_time, mu_previous_time = ufl.split(solution_previous_time)
     u_previous_iteration, mu_previous_iteration = ufl.split(solution_previous_iteration)
+    V_u, _ = ME.sub(0).collapse()
+    L_value = Function(V_u)
+
+
+    newton_expr = dolfinx.fem.Expression(
+        3 * u_previous_iteration**2, 
+        V_u.element.interpolation_points
+    )
+
+    M = 0.1
+
+    # Vervang newton_expr door mitra_expr:
+    modified_expr = dolfinx.fem.Expression(
+        ufl.max_value(
+            (3 * u_previous_iteration**2)+M, M
+        ),
+        V_u.element.interpolation_points  # Let op: gebruik .interpolation_points() met haakjes in nieuwere DOLFINx-versies!
+    )
+
 
     #3. Setting linearization parameter
-    if type_of_linearisation == "newton":
-        L = 3 * u_previous_iteration**2
-    elif type_of_linearisation == "L":
-        L = dolfinx.fem.Constant(msh, dolfinx.default_scalar_type(3.0))
+   
 
     #4. Weak forms of linearized time discrete problem of CH
     u_trial, mu_trial = ufl.TrialFunctions(ME)
@@ -166,9 +190,9 @@ def cahn_hilliard(
     F2 = (
         -eps * ufl.inner(ufl.grad(u_trial), ufl.grad(v))*ufl.dx 
         + eps*ufl.inner(mu_trial, v)*ufl.dx
-        - ( ufl.inner(L*u_trial, v))*ufl.dx 
+        - ( ufl.inner(L_value*u_trial, v))*ufl.dx 
         - ufl.inner(u_previous_iteration**3, v)*ufl.dx 
-        + ( ufl.inner(L*u_previous_iteration, v))*ufl.dx 
+        + ( ufl.inner(L_value*u_previous_iteration, v))*ufl.dx 
         + ufl.inner(u_previous_time, v)*ufl.dx
     )
 
@@ -177,39 +201,42 @@ def cahn_hilliard(
     a = ufl.lhs(F)
     f_linear = ufl.rhs(F)
 
-    #5. Building linear problem
-    if type_of_linearisation == "newton":
-        petsc_options = {
-            "ksp_type": "preonly",
-            "pc_type": "lu",
-            "pc_factor_mat_solver_type": "petsc",
-        }
+    
+    L_value.interpolate(newton_expr)
+    petsc_options = {
+        "ksp_type": "preonly",
+        "pc_type": "lu",
+        "pc_factor_mat_solver_type": "petsc",
+    }
 
-        problem = LinearProblem(
-            a, 
-            f_linear, 
-            u=solution, 
-            petsc_options=petsc_options, 
-            petsc_options_prefix= "CH"
-        )
-    else:
-        a_form = form(a)
-        L_form = form(f_linear)
+    problem = LinearProblem(
+        a, 
+        f_linear, 
+        u=solution, 
+        petsc_options=petsc_options, 
+        petsc_options_prefix= "CH"
+    )
+    
+    L_value.x.array[:] = 3
+    a_form = form(a)
+    L_form = form(f_linear)
 
-        # Assembleer matrix A EENMALIG (geen Dirichlet RV's bij Neumann)
-        A = assemble_matrix(a_form)
-        A.assemble()
+    # Assembleer matrix A EENMALIG (geen Dirichlet RV's bij Neumann)
+    A = assemble_matrix(a_form)
+    A.assemble()
 
-        # Pre-factoriseer A via PETSc KSP (EENMALIG)
-        solver = PETSc.KSP().create(msh.comm)
-        solver.setOperators(A)
-        solver.setType(PETSc.KSP.Type.PREONLY)
-        solver.getPC().setType(PETSc.PC.Type.LU)
-        solver.getPC().setFactorSolverType("mumps")  # Gebruik MUMPS (of "petsc" / "superlu_dist")
-        solver.setUp()  # <--- HIER vindt de kostbare LU-factorisatie plaats!
+    # Pre-factoriseer A via PETSc KSP (EENMALIG)
+    solver = PETSc.KSP().create(msh.comm)
+    solver.setOperators(A)
+    solver.setType(PETSc.KSP.Type.PREONLY)
+    solver.getPC().setType(PETSc.PC.Type.LU)
+    solver.getPC().setFactorSolverType("mumps")  # Gebruik MUMPS (of "petsc" / "superlu_dist")
+    solver.setUp()  # <--- HIER vindt de kostbare LU-factorisatie plaats!
 
-        # Pre-allocatie van de b-vector
-        b = dolfinx.fem.petsc.assemble_vector(L_form)
+    # Pre-allocatie van de b-vector
+    b = dolfinx.fem.petsc.assemble_vector(L_form)
+
+ 
 
     """
     =================================================================
@@ -296,27 +323,34 @@ def cahn_hilliard(
 
     solution_previous_time.x.array[:] = initial.x.array[:]
     solution_previous_iteration.x.array[:] = initial.x.array[:]
-    energies.append(energy)
+    #energies.append(energy)
     step = 0
     error = 1
     nb_of_iterations = 0
     while t < T:
         t += dt
-        while error > 10**(-8):
-            if type_of_linearisation == "newton":
+        while error > error_threshold:
+            if type_of_linearisation == "A" and nb_of_iterations > 10:
+                L_value.interpolate(newton_expr)
+                _ = problem.solve()
+            elif type_of_linearisation == "modified":
+                L_value.interpolate(modified_expr)
+                _ = problem.solve()
+            elif type_of_linearisation == "newton":
+                L_value.interpolate(newton_expr)
                 _ = problem.solve()
             else:
+                L_value.x.array[:] = 3.0
                 with b.localForm() as b_local:
                     b_local.set(0.0)
                 assemble_vector(b, L_form)
                 b.ghostUpdate(addv=PETSc.InsertMode.ADD_VALUES, mode=PETSc.ScatterMode.REVERSE)
-    
-                # Los het stelsel op met de gecachte LU-factorisatie (razendsnel)
                 solver.solve(b, solution.x.petsc_vec)
                 solution.x.scatter_forward()
 
-            #print(solution.x.array[:])
+          
 
+        
             compiled_mass = form(u*ufl.dx)
             mass = assemble_scalar(compiled_mass)
             print(mass)
@@ -338,7 +372,7 @@ def cahn_hilliard(
 
             modified_energy_expr = (
                 (0.5 * ufl.inner(ufl.grad(u), ufl.grad(u)) + (0.25 / eps) * (1 - u**2)**2) * ufl.dx
-                + (2 / eps) * ufl.inner(u - u_previous_time, u - u_previous_time) * ufl.dx
+                + (1 / (2*eps)) * ufl.inner(u - u_previous_time, u - u_previous_time) * ufl.dx
                 + (1/(2*dt))*ufl.inner(ufl.grad(solution_p), ufl.grad(solution_p))*ufl.dx
             )
             modified_energy = assemble_scalar(form(modified_energy_expr))

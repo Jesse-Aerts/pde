@@ -66,7 +66,7 @@ def animation():
 
     reader.set_active_time_value(reader.time_values[0])
     grid = reader.read()[0]
-    plotter.add_mesh(grid, scalars="c", cmap="coolwarm", clim=[-5, 5])
+    plotter.add_mesh(grid, scalars="c", cmap="coolwarm", clim=[-1, 1])
 
     save_path = get_unique_filename("simulations", "simulation", "mp4")
     plotter.open_movie(save_path, framerate=10)
@@ -128,11 +128,10 @@ def plot_errors(iterations_per_timestep, errors, timesteps=-1):
         color='crimson', 
         linestyle='-', 
         linewidth=1.5, 
-        label='Error'
     )
 
     plt.yscale('log')
-    plt.xlabel('Combined Iterations')
+    plt.xlabel('number of iterations')
     plt.ylabel('Error Value (Log Scale)')
 
     """
@@ -203,10 +202,9 @@ def plot_energies(iterations_per_timestep, energies, timesteps=-1):
         color='teal', 
         linestyle='-', 
         linewidth=1.5, 
-        label='Energy'
     )
 
-    plt.xlabel('Combined Iterations')
+    plt.xlabel('number of iterations')
     plt.ylabel('Ginzburg-Landau Energy')
 
     """
@@ -219,7 +217,6 @@ def plot_energies(iterations_per_timestep, energies, timesteps=-1):
     """
 
     plt.grid(True, linestyle="--", alpha=0.5)
-    plt.legend()
     plt.tight_layout()
 
     save_path = get_unique_filename("outputs", "energy_plot", "png")
@@ -276,11 +273,10 @@ def plot_modified_energies(iterations_per_timestep, energies, timesteps=-1):
         color='teal', 
         linestyle='-', 
         linewidth=1.5, 
-        label='Energy'
     )
 
-    plt.xlabel('Combined Iterations')
-    plt.ylabel('Modified Energy')
+    plt.xlabel('number of iterations')
+    plt.ylabel('modified energy')
 
     """
     if timesteps == -1:
@@ -292,7 +288,6 @@ def plot_modified_energies(iterations_per_timestep, energies, timesteps=-1):
     """
 
     plt.grid(True, linestyle="--", alpha=0.5)
-    plt.legend()
     plt.tight_layout()
 
     save_path = get_unique_filename("outputs", "modified_energy_plot", "png")
@@ -370,7 +365,7 @@ def plot_combined_energies(iterations_per_timestep=False, energies=False, modifi
         label='Modified Energy'
     )
 
-    plt.xlabel('Combined Iterations')
+    plt.xlabel('number of iterations')
     plt.ylabel('Energy Value')
     
     if timesteps == -1:

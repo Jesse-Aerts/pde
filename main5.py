@@ -1,8 +1,9 @@
 import cahn_hilliard as ch
-import plot2 as pm  # Pas aan naar de naam van jouw plot-bestand
+import plot2 as pm  
+import numpy as np
 
 # 1. Definieer de waarden voor epsilon die je wilt vergelijken
-time_values =[10]
+values = [ 0.5, 0.1, 0.05, 0.01, 0.005]
 
 # Lijsten om de resultaten per eps-waarde op te slaan
 all_iterations = []
@@ -12,15 +13,17 @@ all_modified_energies = []
 labels = []
 
 # 2. Lus over de eps-waarden en voer de simulaties uit
-for time in time_values:
-    print(f"Simulatie starten voor eps = {time}...")
+for value in values:
+    print(f"Simulatie starten voor eps = {value}...")
     
     iterations, errors, energies, modified_energies = ch.cahn_hilliard(
         type_of_linearisation="L",              
-        nb_of_spatial_steps=50,                                   
+        nb_of_spatial_steps=600,                                   
         nb_of_time_steps=1,   
-        final_time=time, 
-        eps=0.06
+        final_time=0.01, 
+        eps=value,
+        ic = "random",
+        error_threshold= 10**(-6)
     )
     
     # Resultaten verzamelen
@@ -28,7 +31,7 @@ for time in time_values:
     all_errors.append(errors)
     all_energies.append(energies)
     all_modified_energies.append(modified_energies)
-    labels.append(rf"$\Delta t = {time}$")
+    labels.append(rf"$\epsilon = {value}$")
 
 # 3. Genereer de vergelijkende plots
 print("\nPlots genereren...")

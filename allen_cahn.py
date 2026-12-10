@@ -38,6 +38,7 @@ from dolfinx.io import XDMFFile
 from dolfinx.mesh import CellType, create_unit_square
 from mpi4py import MPI
 from petsc4py import PETSc
+from dolfinx.fem.petsc import NonlinearProblem, assemble_vector, create_vector, assemble_matrix
 import dolfinx.io
 import pyvista as pv
 import pyvistaqt as pvqt
@@ -49,7 +50,10 @@ def allen_cahn(
     nb_of_spatial_steps =50, 
     nb_of_time_steps = 100, 
     final_time = 1, 
-    eps = 10**(-4)):
+    eps = 10**(-4),
+    ic = "random", 
+    error_threshold = 10**(-8)
+):
 
     """
     =============================================================
@@ -61,9 +65,8 @@ def allen_cahn(
     #nb_of_spatial_steps = 50                                    #Mesh resolution (number of segments per boundary edge)
     #nb_of_time_steps=100                                        #Total number of time steps (N_T)
     T = final_time                                               #Total simulation time (T)
-    dt = T/nb_of_time_steps                                         #Time step size (dt)
-    #eps = 10**(-4)  
-    eps =eps**2                                            #Interfacial width parameter (epsilon^2)
+    dt = T/nb_of_time_steps                                     #Time step size (dt)
+    eps =eps**2                                                 #Interfacial width parameter (epsilon^2)
     M = 0.1                                                     #Stabilization constant used only in the "M" scheme                                
     t = 0.0 
 
@@ -87,8 +90,7 @@ def allen_cahn(
 
 
     u0 = Function(V)                                        #Solution from the previous converged step
-    solution_previous_time = Function(V)                    #Solution from time t_n (u^n)
-    solution_previous_iteration = Function(V)
+    
 
 
     def initial_circle(x):
@@ -129,9 +131,24 @@ def allen_cahn(
     
         # 3. Bereken één enkele, hele strakke tanh overgang
         return np.tanh(effective_dist / (np.sqrt(2) * 0.001))
-        
 
-    u0.interpolate(initial_circle)
+
+    def random_noise(x):
+        # Generereer ruis tussen -0.05 en +0.05 voor elk punt x
+        rng = np.random.default_rng(42)
+        return rng.uniform(-0.05, 0.05, x.shape[1])
+
+    if ic == "random":
+        u0.interpolate(random_noise)
+      
+    elif ic == "two_droplets":
+        u0.interpolate(initial_two_droplets)
+
+    elif ic == "square":
+        u0.interpolate(initial_circle)
+   
+    
+    
     u0.x.scatter_forward()
 
     
@@ -144,9 +161,19 @@ def allen_cahn(
     =================================================================
     """
     u = Function(V)  
+    solution_previous_time = Function(V)                   
+    solution_previous_iteration = Function(V)
 
     u_trial = ufl.TrialFunction(V)
     v_test = ufl.TestFunction(V)
+
+    L_value = Function(V)
+    
+    
+    newton_expr = dolfinx.fem.Expression(
+        3 * solution_previous_iteration**2, 
+        V.element.interpolation_points
+    )
 
     if type_of_linearisation == "newton":
         L = 3*solution_previous_iteration**2
@@ -167,16 +194,11 @@ def allen_cahn(
     f_linear = ufl.rhs(F)
 
 
+
     petsc_options = {
-        "snes_type": "newtonls",
-        "snes_linesearch_type": "none",
-        "snes_stol": np.sqrt(np.finfo(default_real_type).eps) * 1e-2,
-        "snes_atol": 0,
-        "snes_rtol": 0,
         "ksp_type": "preonly",
         "pc_type": "lu",
         "pc_factor_mat_solver_type": "petsc",
-        "snes_monitor": None,
     }
 
     problem = LinearProblem(
@@ -184,10 +206,27 @@ def allen_cahn(
         f_linear, 
         u=u, 
         petsc_options=petsc_options, 
-        petsc_options_prefix= "demo_helmholtz_"
+        petsc_options_prefix= "CH"
     )
+    
+    L_value.x.array[:] = 3
+    a_form = form(a)
+    L_form = form(f_linear)
 
+    # Assembleer matrix A EENMALIG (geen Dirichlet RV's bij Neumann)
+    A = assemble_matrix(a_form)
+    A.assemble()
 
+    # Pre-factoriseer A via PETSc KSP (EENMALIG)
+    solver = PETSc.KSP().create(msh.comm)
+    solver.setOperators(A)
+    solver.setType(PETSc.KSP.Type.PREONLY)
+    solver.getPC().setType(PETSc.PC.Type.LU)
+    solver.getPC().setFactorSolverType("mumps")  # Gebruik MUMPS (of "petsc" / "superlu_dist")
+    solver.setUp()  # <--- HIER vindt de kostbare LU-factorisatie plaats!
+
+    # Pre-allocatie van de b-vector
+    b = dolfinx.fem.petsc.assemble_vector(L_form)
     """
     =================================================================
     5. Output preparation
@@ -209,6 +248,7 @@ def allen_cahn(
     # MPI Barrier: Forces all processor ranks to wait until rank 0 
     # is done deleting and recreating the directory.
     msh.comm.Barrier()
+
 
     # --- 2. PyVista Mesh and Plotter Setup ---
     topology, cell_types, x = plot.vtk_mesh(V)
@@ -234,6 +274,7 @@ def allen_cahn(
 
     errors = []
     energies = []
+    modified_energies = []
     iterations = []
 
     solution_previous_time.x.array[:] = u0.x.array[:]
@@ -243,8 +284,19 @@ def allen_cahn(
     nb_of_iterations = 0
     while t < T:
         t += dt
-        while error > 10**(-8):
-            _ = problem.solve()
+        while error > error_threshold:
+            if type_of_linearisation == "newton":
+                L_value.interpolate(newton_expr)
+                _ = problem.solve()
+            else:
+                L_value.x.array[:] = 3.0
+                with b.localForm() as b_local:
+                    b_local.set(0.0)
+                assemble_vector(b, L_form)
+                b.ghostUpdate(addv=PETSc.InsertMode.ADD_VALUES, mode=PETSc.ScatterMode.REVERSE)
+                solver.solve(b, u.x.petsc_vec)
+                u.x.scatter_forward()
+           
 
             compiled_error = form(ufl.inner(u - solution_previous_iteration, u - solution_previous_iteration) * ufl.dx)
             error = np.sqrt(assemble_scalar(compiled_error))
@@ -255,6 +307,14 @@ def allen_cahn(
             energy = assemble_scalar(compiled_energy)
             energies.append(energy)
             print(energy)
+
+            modified_energy_expr = (
+                (0.5 * ufl.inner(ufl.grad(u), ufl.grad(u)) + (0.25 / eps) * (1 - u**2)**2) * ufl.dx
+                + ((1 /(2*eps)) +(1/(2*dt))) * ufl.inner(u - solution_previous_time, u - solution_previous_time) * ufl.dx
+            )
+            modified_energy = assemble_scalar(form(modified_energy_expr))
+            modified_energies.append(modified_energy)
+            print(modified_energy)
 
             solution_previous_iteration.x.array[:] = u.x.array[:]
             nb_of_iterations += 1
@@ -301,7 +361,7 @@ def allen_cahn(
 
 
 
-    return iterations, errors, energies
+    return iterations, errors, energies, modified_energies
 
 
 

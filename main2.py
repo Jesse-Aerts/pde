@@ -1,5 +1,7 @@
-from plot import plot2d, plot3d, animation, plot_combined_energies, plot_errors, plot_energies, plot_modified_energies
+import matplotlib.pyplot as plt
+import cahn_hilliard1d as ch
+import plot2 as pl
 
 
 
-animation()
+pl.plot2d("outputs-archief/Allen-Cahn/S1/graphs/output_solution.pvd", 75)
