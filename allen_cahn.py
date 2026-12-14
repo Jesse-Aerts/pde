@@ -166,25 +166,18 @@ def allen_cahn(
 
     u_trial = ufl.TrialFunction(V)
     v_test = ufl.TestFunction(V)
-
     L_value = Function(V)
-    
     
     newton_expr = dolfinx.fem.Expression(
         3 * solution_previous_iteration**2, 
         V.element.interpolation_points
     )
 
-    if type_of_linearisation == "newton":
-        L = 3*solution_previous_iteration**2
-    elif type_of_linearisation == "L":
-        L = 3
-
 
     F = (
         dt * ufl.inner(ufl.grad(u_trial), ufl.grad(v_test)) * ufl.dx 
-        + (1 + (dt * L) / eps) * ufl.inner(u_trial, v_test) * ufl.dx 
-        - (dt * L) / eps * ufl.inner(solution_previous_iteration, v_test) * ufl.dx 
+        + (1 + (dt * L_value) / eps) * ufl.inner(u_trial, v_test) * ufl.dx 
+        - (dt * L_value) / eps * ufl.inner(solution_previous_iteration, v_test) * ufl.dx 
         + (dt / eps) * ufl.inner(solution_previous_iteration**3, v_test) * ufl.dx 
         - ((dt / eps) + 1) * ufl.inner(solution_previous_time, v_test) * ufl.dx
     )
@@ -192,7 +185,6 @@ def allen_cahn(
 
     a = ufl.lhs(F)
     f_linear = ufl.rhs(F)
-
 
 
     petsc_options = {

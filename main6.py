@@ -11,11 +11,11 @@ import matplotlib.pyplot as plt
 iterations, errors, energies, modified_energies = ac.allen_cahn(
         type_of_linearisation="newton",              
         nb_of_spatial_steps=300,                                   
-        nb_of_time_steps=1,   
-        final_time=1, 
+        nb_of_time_steps=200,   
+        final_time=0.05, 
         eps=0.01,
         ic = "random",
-        error_threshold= 10**(-8)
+        error_threshold= 10**(-6)
     )
 
 

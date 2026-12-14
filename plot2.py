@@ -5,11 +5,11 @@ import pyvista as pv
 
 # Globale lettergroottes voor alle Matplotlib-grafieken
 plt.rcParams.update({
-    'axes.labelsize': 18,    # Grootte van x- en y-as labels
-    'axes.titlesize': 18,    # Grootte van grafiektitels
-    'xtick.labelsize': 16,   # Grootte van de getallen langs de x-as
-    'ytick.labelsize': 16,   # Grootte van de getallen langs de y-as
-    'legend.fontsize': 16,   # Grootte van de legenda
+    'axes.labelsize': 22,    # Grootte van x- en y-as labels
+    'axes.titlesize': 22,    # Grootte van grafiektitels
+    'xtick.labelsize': 18,   # Grootte van de getallen langs de x-as
+    'ytick.labelsize': 18,   # Grootte van de getallen langs de y-as
+    'legend.fontsize': 18,   # Grootte van de legenda
 })
 
 """
@@ -236,13 +236,15 @@ def plot_energies(iterations_per_timestep, energies, timesteps=-1):
         linewidth=1.5 
     )
 
-    # Plot een kruisje (X) op de start van elke nieuwe tijdstap
+   
+    end_idxs = [idx - 1 for idx in start_idxs if idx > 0]
+   
     plt.plot(
-        start_idxs,
-        [energy_data[idx] for idx in start_idxs],
+        end_idxs,
+        [energy_data[idx] for idx in end_idxs],
         marker='X',
         markersize=8,
-        color='red',              # Contrasterende kleur voor duidelijke markering
+        color='red',
         markeredgecolor='red',
         markeredgewidth=0.8,
         linestyle='None',
@@ -250,7 +252,7 @@ def plot_energies(iterations_per_timestep, energies, timesteps=-1):
     )
 
     plt.xlabel(r'number of iterations')
-    plt.ylabel(r'$E(u^i)$')
+    plt.ylabel(r'$E(u^{n,i})$')
     plt.grid(True, linestyle="--", alpha=0.5)
     plt.tight_layout()
     os.makedirs("outputs", exist_ok=True)
@@ -278,10 +280,11 @@ def plot_modified_energies(iterations_per_timestep, energies, timesteps=-1):
         linewidth=1.5
     )
 
-    # Markeer nieuwe tijdstap met een kruisje
+    end_idxs = [idx - 1 for idx in start_idxs if idx > 0]
+   
     plt.plot(
-        start_idxs,
-        [energy_data[idx] for idx in start_idxs],
+        end_idxs,
+        [energy_data[idx] for idx in end_idxs],
         marker='X',
         markersize=8,
         color='red',
@@ -292,7 +295,7 @@ def plot_modified_energies(iterations_per_timestep, energies, timesteps=-1):
     )
 
     plt.xlabel(r'number of iterations')
-    plt.ylabel(r'$J(u^i)$')
+    plt.ylabel(r'$J(u^{n,i})$')
     plt.grid(True, linestyle="--", alpha=0.5)
     plt.tight_layout()
     os.makedirs("outputs", exist_ok=True)

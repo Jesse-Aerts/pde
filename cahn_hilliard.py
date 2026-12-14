@@ -171,12 +171,8 @@ def cahn_hilliard(
         ufl.max_value(
             (3 * u_previous_iteration**2)+M, M
         ),
-        V_u.element.interpolation_points  # Let op: gebruik .interpolation_points() met haakjes in nieuwere DOLFINx-versies!
+        V_u.element.interpolation_points 
     )
-
-
-    #3. Setting linearization parameter
-   
 
     #4. Weak forms of linearized time discrete problem of CH
     u_trial, mu_trial = ufl.TrialFunctions(ME)
@@ -231,7 +227,7 @@ def cahn_hilliard(
     solver.setType(PETSc.KSP.Type.PREONLY)
     solver.getPC().setType(PETSc.PC.Type.LU)
     solver.getPC().setFactorSolverType("mumps")  # Gebruik MUMPS (of "petsc" / "superlu_dist")
-    solver.setUp()  # <--- HIER vindt de kostbare LU-factorisatie plaats!
+    solver.setUp()  #HIER vindt de MUMPS LU-factorisatie plaats!
 
     # Pre-allocatie van de b-vector
     b = dolfinx.fem.petsc.assemble_vector(L_form)
@@ -330,7 +326,7 @@ def cahn_hilliard(
     while t < T:
         t += dt
         while error > error_threshold:
-            if type_of_linearisation == "A" and nb_of_iterations > 10:
+            if type_of_linearisation == "adaptive" and nb_of_iterations > 10:
                 L_value.interpolate(newton_expr)
                 _ = problem.solve()
             elif type_of_linearisation == "modified":

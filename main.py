@@ -8,14 +8,14 @@ import matplotlib.pyplot as plt
 
 
 
-iterations, errors, energies, modified_energies = ch.cahn_hilliard(
-        type_of_linearisation="modified",              
+iterations, errors, energies, modified_energies = ch2.cahn_hilliard(
+        type_of_linearisation="L",              
         nb_of_spatial_steps=300,                                   
         nb_of_time_steps=5,   
-        final_time=0.00005, 
+        final_time=0.0005, 
         eps=0.01,
         ic = "random",
-        error_threshold= 10**(-8)
+        error_threshold= 10**(-6)
     )
 
 

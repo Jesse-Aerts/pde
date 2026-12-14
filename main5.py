@@ -1,4 +1,4 @@
-import cahn_hilliard as ch
+import cahn_hilliard_BDF2 as ch
 import plot2 as pm  
 import numpy as np
 
@@ -17,10 +17,10 @@ for value in values:
     print(f"Simulatie starten voor eps = {value}...")
     
     iterations, errors, energies, modified_energies = ch.cahn_hilliard(
-        type_of_linearisation="L",              
-        nb_of_spatial_steps=600,                                   
+        type_of_linearisation="newton",              
+        nb_of_spatial_steps=300,                                   
         nb_of_time_steps=1,   
-        final_time=0.01, 
+        final_time=0.0001, 
         eps=value,
         ic = "random",
         error_threshold= 10**(-6)
