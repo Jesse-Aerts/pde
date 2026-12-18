@@ -1,9 +1,9 @@
-import cahn_hilliard_BDF2 as ch
+import cahn_hilliard2 as ch
 import plot2 as pm  
 import numpy as np
 
 # 1. Definieer de waarden voor epsilon die je wilt vergelijken
-values = [ 0.5, 0.1, 0.05, 0.01, 0.005]
+values = [ 0.5, 0.1, 0.05, 0.01]
 
 # Lijsten om de resultaten per eps-waarde op te slaan
 all_iterations = []
@@ -20,7 +20,7 @@ for value in values:
         type_of_linearisation="newton",              
         nb_of_spatial_steps=300,                                   
         nb_of_time_steps=1,   
-        final_time=0.0001, 
+        final_time=10, 
         eps=value,
         ic = "random",
         error_threshold= 10**(-6)
@@ -29,8 +29,8 @@ for value in values:
     # Resultaten verzamelen
     all_iterations.append(iterations)
     all_errors.append(errors)
-    all_energies.append(energies)
-    all_modified_energies.append(modified_energies)
+    #all_energies.append(energies)
+    #all_modified_energies.append(modified_energies)
     labels.append(rf"$\epsilon = {value}$")
 
 # 3. Genereer de vergelijkende plots

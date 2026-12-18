@@ -5,11 +5,11 @@ import pyvista as pv
 
 # Globale lettergroottes voor alle Matplotlib-grafieken
 plt.rcParams.update({
-    'axes.labelsize': 22,    # Grootte van x- en y-as labels
-    'axes.titlesize': 22,    # Grootte van grafiektitels
-    'xtick.labelsize': 18,   # Grootte van de getallen langs de x-as
-    'ytick.labelsize': 18,   # Grootte van de getallen langs de y-as
-    'legend.fontsize': 18,   # Grootte van de legenda
+    'axes.labelsize': 26,    # Grootte van x- en y-as labels
+    'axes.titlesize': 26,    # Grootte van grafiektitels
+    'xtick.labelsize': 22,   # Grootte van de getallen langs de x-as
+    'ytick.labelsize': 22,   # Grootte van de getallen langs de y-as
+    'legend.fontsize': 22,   # Grootte van de legenda
 })
 
 """
@@ -160,9 +160,10 @@ def _process_data_and_timesteps(iterations_list, data_list, timesteps):
     return processed_results, start_indices_list, selected_ts
 
 
-def plot_errors(iterations_per_timestep, errors, timesteps=-1, labels=None):
+def plot_errors(iterations_per_timestep, errors, timesteps=-1, labels=None, method = "hybrid"):
     """
-    Plot H1-norm verschilfouten ||u^i - u^{i-1}||_H1 voor 1 of meerdere methodes/epsilons.
+    Plot H1-norm verschilfouten ||u^i - u^{i-1}||_H1 voor 1 of meerdere methodes/epsilons,
+    zonder verbindingslijn tussen verschillende tijdstappen.
     """
     processed_errors, start_indices_list, selected_ts = _process_data_and_timesteps(
         iterations_per_timestep, errors, timesteps
@@ -174,71 +175,107 @@ def plot_errors(iterations_per_timestep, errors, timesteps=-1, labels=None):
     for i, (err_data, start_idxs) in enumerate(zip(processed_errors, start_indices_list)):
         # Zwart als er geen labels zijn meegegeven, anders een kleur per curve
         color = 'black' if labels is None else colors[i % len(colors)]
-        
-        # Plot de volledige lijn met bolletjes
-        plt.plot(
-            err_data, 
-            marker='o', 
-            markersize=4,
-            color=color,
-            linestyle='-', 
-            linewidth=1.5,
-            label=labels[i] if labels is not None else None
-        )
-        
-        if labels is None:
+
+        # Splits err_data op in losse segmenten per tijdstap
+        boundaries = list(start_idxs) + [len(err_data)]
+        current_x = 1
+
+        for j in range(len(boundaries) - 1):
+            segment = err_data[boundaries[j]:boundaries[j + 1]]
+            x_vals = list(range(current_x, current_x + len(segment)))
+
+            # Plot dit segment (geef het label alleen bij het eerste segment mee)
             plt.plot(
-                start_idxs,
-                [err_data[idx] for idx in start_idxs],
-                marker='X',
-                markersize=8,
-                color='red',
-                markeredgecolor='black',
-                markeredgewidth=0.8,
-                linestyle='None',
-                zorder=5                # Teken bovenop de lijn en bolletjes
+                x_vals,
+                segment,
+                marker='o',
+                markersize=4,
+                color=color,
+                linestyle='-',
+                linewidth=1.5,
+                label=labels[i] if (labels is not None and j == 0) else None
             )
+
+            # Rode X op de laatste iteratie van elke tijdstap
+            if labels is None:
+                plt.plot(
+                    x_vals[-1],
+                    segment[-1],
+                    marker='X',
+                    markersize=8,
+                    color='red',
+                    markeredgecolor='black',
+                    markeredgewidth=0.8,
+                    linestyle='None',
+                    zorder=5
+                )
+
+            # Schuif door naar de volgende vrije x-positie (geen overlap)
+            current_x += len(segment)
 
     plt.yscale('log')
     plt.xlabel(r'number of iterations')
-    plt.ylabel(r'$\Vert{}u^i - u^{i-1}\Vert{}_{H^1}$')
+    if method == "hybrid":
+        plt.ylabel(r'$\Vert{}u^i - u_{\text{ref}} \Vert{}_{H^1}$')
+    else:
+        plt.ylabel(r'$\Vert{}u^i - u^{i-1}\Vert{}_{H^1}$')
     plt.grid(True, which="both", linestyle="--", alpha=0.5)
-    
+
     # Toon enkel een legende als er effectief labels zijn meegegeven
     if labels is not None:
         plt.legend()
-        
+
     plt.tight_layout()
     os.makedirs("outputs", exist_ok=True)
     plt.savefig(os.path.join("outputs", "error_plot.png"), dpi=300)
     plt.show()
 
 
-def plot_energies(iterations_per_timestep, energies, timesteps=-1):
+def plot_energies(iterations_per_timestep, energies, e0=None, timesteps=-1, y_percentiles=(2, 98), ylim=None):
     """
-    Plot Ginzburg-Landau energie E(u) voor een enkele run.
+    Plot Ginzburg-Landau energie E(u) voor een enkele run als een continue lijn,
+    inclusief beginenergie E(u^0) op x = 0.
+    Werkt zowel als E(u^0) al op energies[0] staat, als wanneer je `e0` los meegeeft.
     """
-    processed_energies, start_indices_list, selected_ts = _process_data_and_timesteps(
-        iterations_per_timestep, energies, timesteps
-    )
-    energy_data = processed_energies[0]
-    start_idxs = start_indices_list[0]
+    has_e0_in_list = (len(energies) == sum(iterations_per_timestep) + 1)
+
+    if has_e0_in_list:
+        e0_val = energies[0]
+        processed_energies, start_indices_list, selected_ts = _process_data_and_timesteps(
+            iterations_per_timestep, energies[1:], timesteps
+        )
+        energy_data = [e0_val] + list(processed_energies[0])
+        start_idxs = [idx + 1 for idx in start_indices_list[0]]
+    elif e0 is not None:
+        processed_energies, start_indices_list, selected_ts = _process_data_and_timesteps(
+            iterations_per_timestep, energies, timesteps
+        )
+        energy_data = [e0] + list(processed_energies[0])
+        start_idxs = [idx + 1 for idx in start_indices_list[0]]
+    else:
+        processed_energies, start_indices_list, selected_ts = _process_data_and_timesteps(
+            iterations_per_timestep, energies, timesteps
+        )
+        energy_data = list(processed_energies[0])
+        start_idxs = list(start_indices_list[0])
 
     plt.figure(figsize=(8, 5))
-    
-    # Plot de volledige lijn met bolletjes
+
+    # Plot de volledige continue lijn met bolletjes (inclusief E(u^0) op x = 0)
     plt.plot(
-        energy_data, 
-        marker='o', 
+        energy_data,
+        marker='o',
         markersize=4,
-        color='black', 
-        linestyle='-', 
-        linewidth=1.5 
+        color='black',
+        linestyle='-',
+        linewidth=1.5
     )
 
-   
-    end_idxs = [idx - 1 for idx in start_idxs if idx > 0]
-   
+    # Rode X op het laatste punt van elke tijdstap (sla x = 0 over)
+    end_idxs = [idx - 1 for idx in start_idxs[1:] if idx > 1]
+    if len(energy_data) > 0:
+        end_idxs.append(len(energy_data) - 1)
+
     plt.plot(
         end_idxs,
         [energy_data[idx] for idx in end_idxs],
@@ -250,6 +287,17 @@ def plot_energies(iterations_per_timestep, energies, timesteps=-1):
         linestyle='None',
         zorder=5
     )
+
+    # Robuuste y-as schaling op lineaire schaal
+    if ylim is not None:
+        plt.ylim(ylim)
+    elif y_percentiles is not None:
+        valid_vals = [val for val in energy_data if np.isfinite(val)]
+        if len(valid_vals) > 0:
+            p_low, p_high = np.percentile(valid_vals, y_percentiles)
+            spread = p_high - p_low
+            margin = 0.08 * spread if spread > 0 else 1.0
+            plt.ylim(p_low - margin, p_high + margin)
 
     plt.xlabel(r'number of iterations')
     plt.ylabel(r'$E(u^{n,i})$')
@@ -260,42 +308,96 @@ def plot_energies(iterations_per_timestep, energies, timesteps=-1):
     plt.show()
 
 
-def plot_modified_energies(iterations_per_timestep, energies, timesteps=-1):
+def plot_modified_energies(iterations_per_timestep, modified_energies, energies=None, timesteps=-1, y_percentiles=None, ylim=None):
     """
-    Plot aangepaste functionaal J(u) voor een enkele run.
+    Plot aangepaste functionaal J_{CH}^n(u) als losse segmenten per tijdstap.
+    Verwacht dat `energies[0]` de beginenergie E(u^0) is en `energies[1:]`
+    de energieën na elke iteratie (gelijke lengte als `modified_energies`).
     """
-    processed_energies, start_indices_list, selected_ts = _process_data_and_timesteps(
-        iterations_per_timestep, energies, timesteps
+    processed_mod, start_indices_list, selected_ts = _process_data_and_timesteps(
+        iterations_per_timestep, modified_energies, timesteps
     )
-    energy_data = processed_energies[0]
+    mod_data = processed_mod[0]
     start_idxs = start_indices_list[0]
 
-    plt.figure(figsize=(8, 5))
-    plt.plot(
-        energy_data, 
-        marker='s', 
-        markersize=4,
-        color='black', 
-        linestyle='--', 
-        linewidth=1.5
-    )
+    # Haal E(u^0) en de gewone energieën E(u^{n,i}) op
+    e0 = None
+    raw_energy_data = None
+    if energies is not None:
+        e0 = energies[0]
+        processed_e, _, _ = _process_data_and_timesteps(
+            iterations_per_timestep, energies[1:], timesteps
+        )
+        raw_energy_data = processed_e[0]
 
-    end_idxs = [idx - 1 for idx in start_idxs if idx > 0]
-   
-    plt.plot(
-        end_idxs,
-        [energy_data[idx] for idx in end_idxs],
-        marker='X',
-        markersize=8,
-        color='red',
-        markeredgecolor='red',
-        markeredgewidth=0.8,
-        linestyle='None',
-        zorder=5
-    )
+    plt.figure(figsize=(8, 5))
+
+    boundaries = list(start_idxs) + [len(mod_data)]
+    current_x = 0
+
+    for j in range(len(boundaries) - 1):
+        segment = list(mod_data[boundaries[j]:boundaries[j + 1]])
+        if len(segment) == 0:
+            continue
+
+        if raw_energy_data is not None:
+            if j == 0:
+                # Start van tijdstap 1: J_{CH}^1(u^{1,0}) = E(u^0)
+                segment = [e0] + segment
+            else:
+                # Start van tijdstap n: J_{CH}^n(u^{n,0}) = E(u^{n-1})
+                e_prev_final = raw_energy_data[boundaries[j] - 1]
+                segment = [e_prev_final] + segment
+
+        x_vals = list(range(current_x, current_x + len(segment)))
+
+        # Plot dit tijdstapsegment als een losse lijn
+        plt.plot(
+            x_vals,
+            segment,
+            marker='s',
+            markersize=4,
+            color='black',
+            linestyle='--',
+            linewidth=1.5
+        )
+
+        # Rode X op het laatste punt van elke tijdstap: J^{n-1}(u^{n-1})
+        plt.plot(
+            x_vals[-1],
+            segment[-1],
+            marker='X',
+            markersize=8,
+            color='red',
+            markeredgecolor='red',
+            markeredgewidth=0.8,
+            linestyle='None',
+            zorder=5
+        )
+
+        # Subtiele verticale stippellijn exact op de overgang
+        if j > 0:
+            plt.axvline(current_x, color='gray', linestyle=':', alpha=0.5)
+
+        # Laat het volgende segment op DEZELFDE x-coordinaat starten als het vorige eindpunt
+        if raw_energy_data is not None:
+            current_x += len(segment) - 1
+        else:
+            current_x += len(segment)
+
+    # Optioneel: robuuste y-as schaling tegen uitschieters
+    if ylim is not None:
+        plt.ylim(ylim)
+    elif y_percentiles is not None:
+        valid_vals = [val for val in mod_data if np.isfinite(val)]
+        if len(valid_vals) > 0:
+            p_low, p_high = np.percentile(valid_vals, y_percentiles)
+            spread = p_high - p_low
+            margin = 0.08 * spread if spread > 0 else 1.0
+            plt.ylim(p_low - margin, p_high + margin)
 
     plt.xlabel(r'number of iterations')
-    plt.ylabel(r'$J(u^{n,i})$')
+    plt.ylabel(r'$J^n(u^{n,i})$')
     plt.grid(True, linestyle="--", alpha=0.5)
     plt.tight_layout()
     os.makedirs("outputs", exist_ok=True)

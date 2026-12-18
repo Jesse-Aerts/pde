@@ -1,4 +1,4 @@
-import cahn_hilliard as ch
+import pde.cahn_hilliard2 as ch
 import plot2 as pm  # Pas aan naar de naam van jouw plot-bestand
 
 # 1. Definieer de waarden voor epsilon die je wilt vergelijken
