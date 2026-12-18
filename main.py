@@ -10,16 +10,17 @@ import matplotlib.pyplot as plt
 
 iterations, errors, energies, modified_energies = ch.cahn_hilliard(
         type_of_linearisation="newton",              
-        nb_of_spatial_steps=300,                                   
-        nb_of_time_steps=5,   
+        nb_of_spatial_steps=100,                                   
+        nb_of_time_steps=100,   
         final_time=1e-4, 
         eps=1e-2,
-        ic = "two_droplets",
+        ic = "random",
         error_threshold= 1e-6
     )
 
-
+"""
 plot_errors(iterations, errors, timesteps=list(range(0, 6, 1)), method = "hybrid")
 plot_energies(iterations, energies, timesteps=list(range(0, 6, 1)), y_percentiles=None)
 plot_modified_energies(iterations, modified_energies, energies=energies, timesteps=list(range(0, 6, 1)))
-
+"""
+animation()

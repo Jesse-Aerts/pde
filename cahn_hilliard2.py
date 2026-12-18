@@ -31,7 +31,7 @@ import numpy as np
 import ufl
 from basix.ufl import element, mixed_element
 from dolfinx import default_real_type, log, plot
-from dolfinx.fem import Function, functionspace, form, assemble_scalar
+from dolfinx.fem import Function, functionspace, form, assemble_scalar, Constant
 from dolfinx.fem.petsc import NonlinearProblem
 from dolfinx.fem.petsc import LinearProblem
 from dolfinx.fem.petsc import NonlinearProblem, assemble_vector, create_vector, assemble_matrix
@@ -62,7 +62,7 @@ def cahn_hilliard(
     =============================================================
     """
     T = final_time                                                      
-    dt = T/nb_of_time_steps
+    dt_start = T/nb_of_time_steps
     eps = eps**2                                                                                                                  
     t = 0.0 
 
@@ -77,6 +77,7 @@ def cahn_hilliard(
     P1 = element("Lagrange", msh.basix_cell(), 1, dtype=default_real_type)
     ME = functionspace(msh, mixed_element([P1, P1]))
     V = functionspace(msh,P1)
+    dt = Constant(msh, default_real_type(dt_start))
 
 
 
@@ -361,8 +362,10 @@ def cahn_hilliard(
     error = 1.0
     nb_of_iterations = 0
 
-    while t < T:
-        t += dt
+    while t < 100:
+        t += dt.value
+        if t > T:
+            dt.value = default_real_type(1)
 
         # -----------------------------------------------------------------
         # STAP A: Bereken eerst de "exacte" referentie-oplossing met Newton
@@ -433,6 +436,9 @@ def cahn_hilliard(
         iterations.append(nb_of_iterations)
         solution_previous_time.x.array[:] = solution.x.array[:]
         solution_previous_iteration.x.array[:] = solution.x.array[:]
+        c_output.interpolate(solution.sub(0))
+        vtk_file.write_function(c_output, t)
+        
         step += 1
         print(f"step = {step}")
 
