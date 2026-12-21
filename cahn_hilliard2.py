@@ -135,10 +135,13 @@ def cahn_hilliard(
         initial.sub(0).interpolate(initial_square)
 
     initial.x.scatter_forward()
-       
-    compiled_energy = form((0.5*ufl.inner(ufl.grad(initial), ufl.grad(initial))+(0.25/eps)*(1-initial**2)**2)*ufl.dx)
-    energy = assemble_scalar(compiled_energy)
-    print("Initial energy =" + str(energy))
+    u_init, _ = ufl.split(initial)
+    compiled_init_energy = form(
+        (0.5 * ufl.inner(ufl.grad(u_init), ufl.grad(u_init))
+         + (0.25 / eps) * (1 - u_init**2)**2) * ufl.dx
+    )
+    init_energy = assemble_scalar(compiled_init_energy)
+    print(f"Initial energy = {init_energy}")
 
     """
     =================================================================
@@ -362,11 +365,8 @@ def cahn_hilliard(
     error = 1.0
     nb_of_iterations = 0
 
-    while t < 100:
+    while t < T:
         t += dt.value
-        if t > T:
-            dt.value = default_real_type(1)
-
         # -----------------------------------------------------------------
         # STAP A: Bereken eerst de "exacte" referentie-oplossing met Newton
         # -----------------------------------------------------------------

@@ -7,9 +7,9 @@ import pyvista as pv
 plt.rcParams.update({
     'axes.labelsize': 26,    # Grootte van x- en y-as labels
     'axes.titlesize': 26,    # Grootte van grafiektitels
-    'xtick.labelsize': 22,   # Grootte van de getallen langs de x-as
-    'ytick.labelsize': 22,   # Grootte van de getallen langs de y-as
-    'legend.fontsize': 22,   # Grootte van de legenda
+    'xtick.labelsize': 18,   # Grootte van de getallen langs de x-as
+    'ytick.labelsize': 18,   # Grootte van de getallen langs de y-as
+    'legend.fontsize': 18,   # Grootte van de legenda
 })
 
 """
