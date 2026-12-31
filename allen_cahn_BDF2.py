@@ -1,0 +1,441 @@
+"""
+=================================================================
+FINITE ELEMENT METHOD (FEM) SOLVER FOR ALLEN-CAHN EQUATION (2D)
+=================================================================
+This script simulates the motion of phase boundaries (interfaces)
+using the Allen-Cahn equation on a unit square domain.
+
+PDE:
+1: Allen-Cahn equation
+2: Boundary Conditions: homogeneous Neumann
+3: Initial condition: square, random noise, two droplets
+
+Numerical Method:
+1. Convex-Concave split of the potential term
+2. Time Discretization: Second order BDF2 scheme (with Euler startup).
+3. Linearization: iterative scheme Newton, L-scheme, modified or hybrid
+4. Spatial Discretization: FEM with P1 Finite Elements (CG)
+=================================================================
+"""
+
+
+"""
+=============================================================
+0. Importing modules & packages
+=============================================================
+"""
+
+import os
+from pathlib import Path
+import numpy as np
+import ufl
+from basix.ufl import element
+from dolfinx import default_real_type, log, plot
+from dolfinx.fem import Function, functionspace, form, assemble_scalar, Constant
+from dolfinx.fem.petsc import LinearProblem, assemble_vector, assemble_matrix
+from dolfinx.mesh import CellType, create_unit_square
+from mpi4py import MPI
+from petsc4py import PETSc
+import dolfinx.io
+import pyvista as pv
+import pyvistaqt as pvqt
+import shutil
+
+
+def allen_cahn(
+    type_of_linearisation="newton",
+    nb_of_spatial_steps=50,
+    nb_of_time_steps=100,
+    final_time=1,
+    eps=10**(-4),
+    ic="random",
+    error_threshold=10**(-8),
+):
+    """
+    =============================================================
+    1. PARAMETER DEFINITIONS
+    =============================================================
+    """
+    T = final_time
+    dt_start = T / nb_of_time_steps
+    eps = eps**2
+    t = 0.0
+
+    """
+    =============================================================
+    2. DOMAIN, MESH GENERATION AND FINITE ELEMENT SPACE
+    =============================================================
+    """
+    msh = create_unit_square(
+        MPI.COMM_WORLD, nb_of_spatial_steps, nb_of_spatial_steps, CellType.triangle
+    )
+    P1 = element("Lagrange", msh.basix_cell(), 1, dtype=default_real_type)
+    V = functionspace(msh, P1)
+    dt = Constant(msh, default_real_type(dt_start))
+
+    """
+    =================================================================
+    3. INITIAL CONDITIONS
+    =================================================================
+    """
+    initial = Function(V)
+
+    def random_noise(x):
+        # Genereer ruis tussen -0.05 en +0.05 voor elk punt x
+        rng = np.random.default_rng(42)
+        return rng.uniform(-0.05, 0.05, x.shape[1])
+
+    def initial_square(x):
+        # Bepaal afstand tot de randen van het vierkant
+        x_min, x_max = 0.35, 0.65
+        y_min, y_max = 0.35, 0.65
+        dx = np.maximum(x_min - x[0], x[0] - x_max)
+        dy = np.maximum(y_min - x[1], x[1] - y_max)
+
+        # Signed distance veld voor een rechthoek
+        d_square = np.maximum(dx, dy)
+
+        return -np.tanh(d_square / (np.sqrt(2) * eps))
+
+    def initial_two_droplets(x):
+        r_1 = 0.17  # Maak de druppels iets groter voor meer massa
+        r_2 = 0.17
+
+        # Centra van de twee druppels
+        center1 = np.array([0.30, 0.5])
+        center2 = np.array([0.70, 0.5])
+
+        # 1. Bepaal de afstand van elk punt x tot beide centra
+        d1 = np.sqrt((x[0] - center1[0])**2 + (x[1] - center1[1])**2)
+        d2 = np.sqrt((x[0] - center2[0])**2 + (x[1] - center2[1])**2)
+
+        # 2. Bepaal voor elk punt de AFSTAND TOT DE DICHTSTBIJZIJNDE DRUPPEL
+        val1 = r_1 - d1
+        val2 = r_2 - d2
+        effective_dist = np.maximum(val1, val2)
+
+        # 3. Bereken één enkele, hele strakke tanh overgang
+        return np.tanh(effective_dist / (np.sqrt(2) * np.sqrt(eps)))
+
+    if ic == "random":
+        initial.interpolate(random_noise)
+    elif ic == "two_droplets":
+        initial.interpolate(initial_two_droplets)
+    elif ic == "square":
+        initial.interpolate(initial_square)
+
+    initial.x.scatter_forward()
+
+    compiled_init_energy = form(
+        (0.5 * ufl.inner(ufl.grad(initial), ufl.grad(initial))
+         + (0.25 / eps) * (1 - initial**2)**2) * ufl.dx
+    )
+    init_energy = assemble_scalar(compiled_init_energy)
+    print(f"Initial energy = {init_energy}")
+
+    """
+    =================================================================
+    4. Weak formulation of linear elliptic problem at each time step
+    =================================================================
+    """
+    u = Function(V)  # current solution
+    solution_previous_time = Function(V)
+    solution_previous_previous_time = Function(V)
+    solution_previous_iteration = Function(V)
+    L_value = Function(V)
+
+    newton_expr = dolfinx.fem.Expression(
+        3 * solution_previous_iteration**2,
+        V.element.interpolation_points,
+    )
+
+    M = 0.1
+    modified_expr = dolfinx.fem.Expression(
+        ufl.max_value((3 * solution_previous_iteration**2) + M, M),
+        V.element.interpolation_points,
+    )
+
+    u_trial = ufl.TrialFunction(V)
+    v_test = ufl.TestFunction(V)
+
+    # --- Orde 2: BDF2 (vermenigvuldigd met 2*dt) ---
+    F = (
+        2 * dt * ufl.inner(ufl.grad(u_trial), ufl.grad(v_test)) * ufl.dx
+        + (3 + (2 * dt * L_value) / eps) * ufl.inner(u_trial, v_test) * ufl.dx
+        - (2 * dt * L_value) / eps * ufl.inner(solution_previous_iteration, v_test) * ufl.dx
+        + (2 * dt / eps) * ufl.inner(solution_previous_iteration**3, v_test) * ufl.dx
+        - (4 + (4 * dt / eps)) * ufl.inner(solution_previous_time, v_test) * ufl.dx
+        + (1 + (2 * dt / eps)) * ufl.inner(solution_previous_previous_time, v_test) * ufl.dx
+    )
+
+    a = ufl.lhs(F)
+    f_linear = ufl.rhs(F)
+
+    # --- Orde 1: IMEX Euler (opstartstap step == 0) ---
+    G = (
+        dt * ufl.inner(ufl.grad(u_trial), ufl.grad(v_test)) * ufl.dx
+        + (1 + (dt * L_value) / eps) * ufl.inner(u_trial, v_test) * ufl.dx
+        - (dt * L_value) / eps * ufl.inner(solution_previous_iteration, v_test) * ufl.dx
+        + (dt / eps) * ufl.inner(solution_previous_iteration**3, v_test) * ufl.dx
+        - ((dt / eps) + 1) * ufl.inner(solution_previous_time, v_test) * ufl.dx
+    )
+
+    aG = ufl.lhs(G)
+    fG_linear = ufl.rhs(G)
+
+    L_value.interpolate(newton_expr)
+    petsc_options = {
+        "ksp_type": "preonly",
+        "pc_type": "lu",
+        "pc_factor_mat_solver_type": "petsc",
+    }
+
+    problem_order_1 = LinearProblem(
+        aG,
+        fG_linear,
+        u=u,
+        petsc_options=petsc_options,
+        petsc_options_prefix="AC1",
+    )
+
+    problem_order_2 = LinearProblem(
+        a,
+        f_linear,
+        u=u,
+        petsc_options=petsc_options,
+        petsc_options_prefix="AC2",
+    )
+
+    # --- Pre-factoriseer matrices voor L-scheme (constante L = 3) ---
+    L_value.x.array[:] = 3.0
+
+    # BDF2 matrix A & solver
+    a_form = form(a)
+    L_form = form(f_linear)
+    A = assemble_matrix(a_form)
+    A.assemble()
+
+    solver = PETSc.KSP().create(msh.comm)
+    solver.setOperators(A)
+    solver.setType(PETSc.KSP.Type.PREONLY)
+    solver.getPC().setType(PETSc.PC.Type.LU)
+    solver.getPC().setFactorSolverType("mumps")
+    solver.setUp()
+    b = dolfinx.fem.petsc.assemble_vector(L_form)
+
+    # Euler (step 0) matrix B & solver2
+    a_form1 = form(aG)
+    L_form1 = form(fG_linear)
+    B = assemble_matrix(a_form1)
+    B.assemble()
+
+    solver2 = PETSc.KSP().create(msh.comm)
+    solver2.setOperators(B)
+    solver2.setType(PETSc.KSP.Type.PREONLY)
+    solver2.getPC().setType(PETSc.PC.Type.LU)
+    solver2.getPC().setFactorSolverType("mumps")
+    solver2.setUp()
+    b2 = dolfinx.fem.petsc.assemble_vector(L_form1)
+
+    """
+    =================================================================
+    5. Output preparation
+    =================================================================
+    """
+    if msh.comm.rank == 0:
+        if os.path.exists("graphs"):
+            shutil.rmtree("graphs")
+        if os.path.exists("outputs"):
+            shutil.rmtree("outputs")
+        os.makedirs("graphs", exist_ok=True)
+        os.makedirs("outputs", exist_ok=True)
+
+    msh.comm.Barrier()
+
+    topology, cell_types, x = plot.vtk_mesh(V)
+    grid = pv.UnstructuredGrid(topology, cell_types, x)
+
+    c_visual = Function(V)
+    c_visual.x.array[:] = u.x.array
+
+    grid.point_data["c"] = c_visual.x.array.real
+    grid.set_active_scalars("c")
+
+    u.name = "c"
+    vtk_filepath = os.path.join("graphs", "output_solution.pvd")
+    vtk_file = dolfinx.io.VTKFile(msh.comm, vtk_filepath, "w")
+
+    """
+    =================================================================
+    6. Time stepping and iteration loop
+    =================================================================
+    """
+    errors = []
+    energies = []
+    modified_energies = []
+    iterations = []
+
+    solution_previous_time.x.array[:] = initial.x.array[:]
+    solution_previous_previous_time.x.array[:] = initial.x.array[:]
+    solution_previous_iteration.x.array[:] = initial.x.array[:]
+
+    u_ref = Function(V)
+
+    # --- Pre-compile alle forms buiten de while-lussen ---
+    u_compare = u_ref if type_of_linearisation == "hybrid" else solution_previous_iteration
+
+    compiled_err_ref = form(
+        ufl.inner(u - solution_previous_iteration, u - solution_previous_iteration) * ufl.dx
+        + ufl.inner(
+            ufl.grad(u - solution_previous_iteration),
+            ufl.grad(u - solution_previous_iteration),
+        ) * ufl.dx
+    )
+
+    compiled_error = form(
+        ufl.inner(u - u_compare, u - u_compare) * ufl.dx
+        + ufl.inner(ufl.grad(u - u_compare), ufl.grad(u - u_compare)) * ufl.dx
+    )
+
+    compiled_energy = form(
+        (0.5 * ufl.inner(ufl.grad(u), ufl.grad(u)) + (0.25 / eps) * (1 - u**2)**2) * ufl.dx
+    )
+
+    compiled_energy_0 = form(
+        (0.5 * ufl.inner(ufl.grad(solution_previous_time), ufl.grad(solution_previous_time))
+         + (0.25 / eps) * (1 - solution_previous_time**2)**2) * ufl.dx
+    )
+
+    modified_energy_expr = (
+        (0.5 * ufl.inner(ufl.grad(u), ufl.grad(u)) + (0.25 / eps) * (1 - u**2)**2) * ufl.dx
+        + ((1 / (2 * eps)) + (1 / (4 * dt))) * ufl.inner(
+            u - 2 * solution_previous_time + solution_previous_previous_time,
+            u - 2 * solution_previous_time + solution_previous_previous_time,
+        ) * ufl.dx
+        + (1 / (2 * dt)) * ufl.inner(
+            u - solution_previous_time, u - solution_previous_time
+        ) * ufl.dx
+    )
+    compiled_modified_energy = form(modified_energy_expr)
+
+    # --- Bereken en voeg beginenergie E(u^0) toe op index 0 van energies ---
+    e0 = assemble_scalar(compiled_energy_0)
+    energies.append(e0)
+    print(f"E(u^0) = {e0}")
+
+    step = 0
+
+    while t < T:
+        t += dt.value
+        active_problem = problem_order_1 if step == 0 else problem_order_2
+        active_solver = solver2 if step == 0 else solver
+        active_b = b2 if step == 0 else b
+        active_L_form = L_form1 if step == 0 else L_form
+
+        # -----------------------------------------------------------------
+        # STAP A: Bereken eerst de "exacte" referentie-oplossing met Newton
+        # -----------------------------------------------------------------
+        if type_of_linearisation == "hybrid":
+            solution_previous_iteration.x.array[:] = solution_previous_time.x.array[:]
+            error_ref = 1.0
+
+            while error_ref > 1e-9:
+                L_value.interpolate(newton_expr)
+                _ = active_problem.solve()
+
+                error_ref = np.sqrt(assemble_scalar(compiled_err_ref))
+                print(error_ref)
+                solution_previous_iteration.x.array[:] = u.x.array[:]
+
+            # Sla de geconvergeerde Newton-oplossing op als referentie
+            u_ref.x.array[:] = u.x.array[:]
+
+            # Reset voor de hybrid lus
+            u.x.array[:] = solution_previous_time.x.array[:]
+            solution_previous_iteration.x.array[:] = solution_previous_time.x.array[:]
+
+        # -----------------------------------------------------------------
+        # STAP B: Normale iteratielus
+        # -----------------------------------------------------------------
+        error = 1.0
+        nb_of_iterations = 0
+
+        while error > error_threshold:
+            if type_of_linearisation == "hybrid" and nb_of_iterations > 20:
+                L_value.interpolate(newton_expr)
+                _ = active_problem.solve()
+            elif type_of_linearisation == "modified":
+                L_value.interpolate(modified_expr)
+                _ = active_problem.solve()
+            elif type_of_linearisation == "newton":
+                L_value.interpolate(newton_expr)
+                _ = active_problem.solve()
+            else:
+                L_value.x.array[:] = 3.0
+                with active_b.localForm() as b_local:
+                    b_local.set(0.0)
+                assemble_vector(active_b, active_L_form)
+                active_b.ghostUpdate(
+                    addv=PETSc.InsertMode.ADD_VALUES, mode=PETSc.ScatterMode.REVERSE
+                )
+                active_solver.solve(active_b, u.x.petsc_vec)
+                u.x.scatter_forward()
+
+            error = np.sqrt(assemble_scalar(compiled_error))
+            print(error)
+            errors.append(error)
+
+            energy = assemble_scalar(compiled_energy)
+            energies.append(energy)
+
+            modified_energy = assemble_scalar(compiled_modified_energy)
+            modified_energies.append(modified_energy)
+
+            solution_previous_iteration.x.array[:] = u.x.array[:]
+            solution_previous_iteration.x.scatter_forward()
+            nb_of_iterations += 1
+
+        iterations.append(nb_of_iterations)
+
+        solution_previous_previous_time.x.array[:] = solution_previous_time.x.array[:]
+        solution_previous_previous_time.x.scatter_forward()
+
+        solution_previous_time.x.array[:] = u.x.array[:]
+        solution_previous_time.x.scatter_forward()
+
+        solution_previous_iteration.x.array[:] = u.x.array[:]
+        solution_previous_iteration.x.scatter_forward()
+
+        vtk_file.write_function(u, t)
+
+        step += 1
+        print(f"step = {step}")
+
+    """
+    =================================================================
+    7. Output generator
+    =================================================================
+    """
+    errors_path = os.path.join("outputs", "errors.txt")
+    energies_path = os.path.join("outputs", "energies.txt")
+    modified_energies_path = os.path.join("outputs", "modified_energies.txt")
+    iterations_path = os.path.join("outputs", "iterations.txt")
+
+    with open(errors_path, "w") as f:
+        for error in errors:
+            f.write(f"{error}\n")
+
+    with open(energies_path, "w") as f:
+        for energy in energies:
+            f.write(f"{energy}\n")
+
+    with open(modified_energies_path, "w") as f:
+        for modified_energy in modified_energies:
+            f.write(f"{modified_energy}\n")
+
+    with open(iterations_path, "w") as f:
+        for iteration in iterations:
+            f.write(f"{iteration}\n")
+
+    vtk_file.close()
+    return iterations, errors, energies, modified_energies
